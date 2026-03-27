@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:file="http://www.mulesoft.org/schema/mule/file" xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+	xmlns:snowflake="http://www.mulesoft.org/schema/mule/snowflake"
+	xmlns:http="http://www.mulesoft.org/schema/mule/http" xmlns="http://www.mulesoft.org/schema/mule/core" xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/snowflake http://www.mulesoft.org/schema/mule/snowflake/current/mule-snowflake.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd">
+	<http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config" doc:id="bbda5ee1-55f9-4706-9c16-dab96af0c2e7" >
+		<http:listener-connection host="0.0.0.0" port="8081" readTimeout="100000" />
+	</http:listener-config>
+	<snowflake:snowflake-config name="Snowflake_Config" doc:name="Snowflake Config" doc:id="feb791c8-7bf4-4886-931b-d95f48321294" >
+		<snowflake:keypair-connection accountName="MACQRYI-XO02231" warehouse="COMPUTE_WH" database="sample1" schema="PUBLIC" user="Mohamedzahir01" role="ACCOUNTADMIN" privateKeyFile="${app.home}/keys\rsa_key.p8" />
+	</snowflake:snowflake-config>
+	<file:config name="File_Config" doc:name="File Config" doc:id="94c69ffc-72fd-41d3-8820-b0d1e4729a11" >
+		<file:connection workingDir="C:\Users\Mohamed Zahir M\Desktop\SF flie segg" />
+	</file:config>
+	<flow name="database-to-snowflakeFlow" doc:id="54329aa1-3695-4ee0-856c-522f1af6ac52" >
+		<http:listener doc:name="Listener" doc:id="2713b176-bc0a-4c80-a0ba-8a08bbaa973d" config-ref="HTTP_Listener_config" path="/check"/>
+		<snowflake:select doc:name="Select" doc:id="8f19f7b0-9e57-4886-b1c1-cb30435fa298" config-ref="Snowflake_Config">
+			<snowflake:sql ><![CDATA[SELECT EmpId, Name, Designation, DOJ, Salary FROM EMPLOYEES_1M]]></snowflake:sql>
+			<snowflake:input-parameters ><![CDATA[#[{
+  year: vars.year,
+  month: vars.month
+}]]]></snowflake:input-parameters>
+		</snowflake:select>
+		<ee:transform doc:name="Transform Message" doc:id="32905a74-3056-4c79-9b71-c94b2f6d8b14">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+
+fun parseToAnnual(salary: String): Number =
+  if (salary contains "L/year")
+    ((salary replace /L\/year/ with "") as Number) * 100000
+  else if (salary contains "k/month")
+    ((salary replace /k\/month/ with "") as Number) * 1000 * 12
+  else 0
+
+fun salaryRange(annual: Number): String =
+  if (annual > 2000000) "High"
+  else if (annual >= 500000) "Medium"
+  else "Low"
+
+---
+payload map (emp) -> {
+  EmpId:         emp.EMPID,
+  Name:          emp.NAME,
+  Designation:   emp.DESIGNATION,
+  DOJ:           emp.DOJ,
+  Salary:        emp.SALARY,
+  Annual_Salary: parseToAnnual(emp.SALARY as String),
+  Salary_Range:  salaryRange(parseToAnnual(emp.SALARY as String))
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<ee:transform doc:name="Transform Message" doc:id="e6b2e4b6-baab-4157-b20d-9ca47f4504f0" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/java
+
+---
+payload groupBy (emp) ->
+  (emp.DOJ as Date {format: "yyyy-MM-dd"}).year as String
+  ++ "/" ++
+  (emp.DOJ as Date {format: "yyyy-MM-dd"}).month as String]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<foreach doc:name="For Each" doc:id="57bf97fa-b80b-4842-8f5a-fdd72feb8df5" collection='#[dw::core::Objects::entrySet(payload)]'>
+			<set-variable value="#[payload.value]" doc:name="Set Variable" doc:id="202fba98-6b29-4d62-8cc9-460cbf5c8186" variableName="employeeList"/>
+			<ee:transform doc:name="Transform Message" doc:id="dd620a32-703e-43cc-a678-4fa42e7e06ce">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+
+var months = {
+  "1": "January", "2": "February", "3": "March",
+  "4": "April",   "5": "May",      "6": "June",
+  "7": "July",    "8": "August",   "9": "September",
+  "10": "October","11": "November","12": "December"
+}
+
+var parts = (payload.key as String) splitBy "/"
+var yr = parts[0]
+var mn = parts[1]
+
+---
+{
+  year:  yr,
+  month: months[mn] default "January",
+  employees: if (sizeOf(valuesOf(payload)[0]) > 0)
+               valuesOf(payload)[0]
+             else
+               [{
+                 EmpId:         "N/A",
+                 Name:          "No Employee",
+                 Designation:   "N/A",
+                 DOJ:           "N/A",
+                 Salary:        "N/A",
+                 Annual_Salary: 0,
+                 Salary_Range:  "N/A"
+               }]
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+			<set-variable value="#[payload.year]" doc:name="year value" doc:id="07a48da3-4f66-4b12-ac63-dd4ff15311d1" variableName="year" />
+			<set-variable value="#[payload.month]" doc:name="month value" doc:id="7b0bf3c1-ed27-45e3-9f24-a25164d62d54" variableName="month" />
+			<ee:transform doc:name="Transform Message" doc:id="5566084c-40f2-4d94-8e63-100864e854e9">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+output application/csv
+
+---
+vars.employeeList map (emp) -> {
+  EmpId:         emp.EmpId,
+  Name:          emp.Name,
+  Designation:   emp.Designation,
+  DOJ:           emp.DOJ,
+  Salary:        emp.Salary,
+  Annual_Salary: emp.Annual_Salary,
+  Salary_Range:  emp.Salary_Range
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+			<set-variable value='#["C:/Users/Mohamed Zahir M/Desktop/SF flie segg/" ++ vars.year ++ "/" ++ vars.month ++ ".csv"]' doc:name="path as variable" doc:id="f53af769-c93f-43ad-bc65-59aa9b5f38c9" variableName="filepath" />
+			<file:write doc:name="Write" doc:id="3212b5cd-c866-4c81-b68b-bf790e0ef073" config-ref="File_Config" path="#[vars.filePath]" mode="CREATE_NEW" />
+		</foreach>
+	</flow>
+</mule>
